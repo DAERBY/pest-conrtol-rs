@@ -84,8 +84,28 @@ async function toRasterDataUrl(dataUrl: string): Promise<string> {
   ) {
     return dataUrl;
   }
+
+  if (dataUrl.startsWith("http://") || dataUrl.startsWith("https://")) {
+    try {
+      const res = await fetch(dataUrl);
+      if (res.ok) {
+        const blob = await res.blob();
+        const converted = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = () => resolve("");
+          reader.readAsDataURL(blob);
+        });
+        if (converted) return converted;
+      }
+    } catch {
+      // Fallback to Image canvas below
+    }
+  }
+
   return new Promise((resolve) => {
     const img = new Image();
+    img.crossOrigin = "anonymous";
     img.onload = () => {
       const canvas = document.createElement("canvas");
       canvas.width = img.width || 220;
@@ -93,7 +113,11 @@ async function toRasterDataUrl(dataUrl: string): Promise<string> {
       const ctx = canvas.getContext("2d");
       if (!ctx) return resolve("");
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      resolve(canvas.toDataURL("image/png"));
+      try {
+        resolve(canvas.toDataURL("image/png"));
+      } catch {
+        resolve("");
+      }
     };
     img.onerror = () => resolve("");
     img.src = dataUrl;
@@ -423,7 +447,8 @@ export async function exportReportsPdf(
     );
 
     if (photos.length > 0) {
-      photos.forEach((p, pIdx) => {
+      for (let pIdx = 0; pIdx < photos.length; pIdx++) {
+        const p = photos[pIdx];
         if (pIdx % 6 === 0) {
           doc.addPage();
           doc
@@ -441,11 +466,16 @@ export async function exportReportsPdf(
         const bw = (W - 48) / 2 - 12;
         const bh = 205;
         try {
-          const props = doc.getImageProperties(p[0]);
+          const raster = await toRasterDataUrl(p[0]);
+          if (!raster) continue;
+          const props = doc.getImageProperties(raster);
           const scale = Math.min(bw / props.width, bh / props.height);
+          const imgFormat = raster.startsWith("data:image/png")
+            ? "PNG"
+            : "JPEG";
           doc.addImage(
-            p[0],
-            "JPEG",
+            raster,
+            imgFormat,
             px,
             py,
             props.width * scale,
@@ -458,7 +488,7 @@ export async function exportReportsPdf(
         } catch {
           // ignore
         }
-      });
+      }
     }
   }
 

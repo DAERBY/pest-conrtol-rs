@@ -27,7 +27,42 @@ export function PhotoModal({
     for (const file of Array.from(files)) {
       if (updated.length >= 4) break;
       const compressed = await compressImageFile(file, 640, 0.72);
-      if (compressed) updated.push(compressed);
+      if (!compressed) continue;
+
+      let storedUrl = compressed;
+      try {
+        const blobRes = await fetch(compressed);
+        const blob = await blobRes.blob();
+        const formData = new FormData();
+        const safeRoom = (roomName || "ruangan")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "")
+          .slice(0, 30);
+        formData.append("file", blob, `${safeRoom || "foto"}-${Date.now()}.jpg`);
+        formData.append(
+          "path",
+          `inspections/${Date.now()}-${safeRoom || "foto"}.jpg`
+        );
+
+        const uploadRes = await fetch("/api/upload", {
+          method: "POST",
+          body: formData,
+        });
+        if (uploadRes.ok) {
+          const uploadJson = (await uploadRes.json()) as {
+            success?: boolean;
+            url?: string;
+          };
+          if (uploadJson.success && uploadJson.url) {
+            storedUrl = uploadJson.url;
+          }
+        }
+      } catch {
+        // Fallback to compressed base64 dataURL when offline
+      }
+
+      updated.push(storedUrl);
     }
     onChange(updated);
     setProcessing(false);
@@ -113,7 +148,7 @@ export function PhotoModal({
             <ImagePlus className="h-4 w-4 text-[#e5484d]" />
             <span>
               {processing
-                ? "Mengompresi foto..."
+                ? "Mengunggah foto..."
                 : photos.length >= 4
                 ? "Batas 4 Foto Tercapai"
                 : "Tambah Foto"}
