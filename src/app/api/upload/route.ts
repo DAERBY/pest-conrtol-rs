@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { daeroomStorage } from "@/lib/daeroom";
+import {
+  isSupabaseConfigured,
+  supabaseStorage,
+  SupabaseUploadResult,
+} from "@/lib/supabase";
 
 export async function POST(req: NextRequest) {
   try {
@@ -14,21 +19,52 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const customPath = typeof path === "string" ? path : undefined;
-    const result = await daeroomStorage.upload(file, customPath);
+    const rawName =
+      typeof path === "string" && path.trim()
+        ? path.trim()
+        : file instanceof File && file.name
+        ? file.name
+        : `photo-${Date.now()}.jpg`;
 
-    if (!result.success) {
+    const safeName = rawName.replace(/[^a-zA-Z0-9._/-]/g, "_");
+    const objectPath = safeName.includes("/")
+      ? safeName
+      : `uploads/${Date.now()}-${safeName}`;
+
+    const [supaRes, daeroomRes] = await Promise.all([
+      isSupabaseConfigured()
+        ? supabaseStorage.upload(file, objectPath)
+        : Promise.resolve<SupabaseUploadResult>({
+            success: false,
+            error: "Supabase not configured",
+          }),
+      daeroomStorage.upload(file, objectPath),
+    ]);
+
+    if (!supaRes.success && !daeroomRes.success) {
       return NextResponse.json(
-        { success: false, error: result.error || "Gagal mengunggah file ke S3." },
+        {
+          success: false,
+          error:
+            supaRes.error ||
+            daeroomRes.error ||
+            "Gagal mengunggah file ke storage.",
+        },
         { status: 500 }
       );
     }
 
+    const primary = supaRes.success ? supaRes : daeroomRes;
+
     return NextResponse.json({
       success: true,
-      name: result.name,
-      url: result.url,
-      size: result.size,
+      name: primary.name,
+      url: primary.url,
+      size: primary.size,
+      mirrors: {
+        supabase: supaRes.success ? supaRes.url : null,
+        daeroom: daeroomRes.success ? daeroomRes.url : null,
+      },
     });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);

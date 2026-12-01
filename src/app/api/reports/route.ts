@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { queryDb } from "@/lib/daeroom";
+import { isSupabaseConfigured, supabaseDb } from "@/lib/supabase";
 import { Report } from "@/types/report";
 
 interface DbReportRow {
@@ -46,6 +47,23 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const month = searchParams.get("month");
 
+    // 1. Primary fast read: Supabase
+    if (isSupabaseConfigured()) {
+      const supaRes = await supabaseDb.getReports(month);
+      if (supaRes.success && supaRes.reports) {
+        return NextResponse.json({
+          success: true,
+          source: "supabase",
+          reports: supaRes.reports,
+        });
+      }
+      console.warn(
+        "[reports GET] Supabase failed, falling back to Daeroom:",
+        supaRes.error
+      );
+    }
+
+    // 2. Fallback read: Daeroom Cloud PostgreSQL
     let sql =
       "SELECT id, date, customer, address, officer, arrival_time, departure_time, floors, chemicals, notes, created_at, updated_at FROM reports";
     const params: unknown[] = [];
@@ -67,7 +85,11 @@ export async function GET(req: NextRequest) {
     }
 
     const reports = (result.rows || []).map(mapRowToReport);
-    return NextResponse.json({ success: true, reports });
+    return NextResponse.json({
+      success: true,
+      source: "daeroom",
+      reports,
+    });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json(
@@ -109,7 +131,7 @@ export async function POST(req: NextRequest) {
       body.date,
       body.customer || "RSU Kota Tangerang Selatan",
       body.address || "",
-      body.officer || "Petugas Lapangan",
+      body.officer || "",
       body.arrivalTime || "08:00",
       body.departureTime || "16:00",
       JSON.stringify(body.floors || []),
@@ -117,16 +139,32 @@ export async function POST(req: NextRequest) {
       body.notes || "",
     ];
 
-    const result = await queryDb(sql, params);
+    // Dual-write in parallel to Supabase & Daeroom Cloud
+    const [supaRes, daeroomRes] = await Promise.all([
+      isSupabaseConfigured()
+        ? supabaseDb.upsertReport(body)
+        : Promise.resolve({ success: false, error: "Supabase not configured" }),
+      queryDb(sql, params),
+    ]);
 
-    if (!result.success) {
+    if (!supaRes.success && !daeroomRes.success) {
       return NextResponse.json(
-        { success: false, error: result.error },
+        {
+          success: false,
+          error: supaRes.error || daeroomRes.error || "Gagal menyimpan laporan.",
+        },
         { status: 500 }
       );
     }
 
-    return NextResponse.json({ success: true, id: body.id });
+    return NextResponse.json({
+      success: true,
+      id: body.id,
+      synced: {
+        supabase: supaRes.success,
+        daeroom: daeroomRes.success,
+      },
+    });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json(
@@ -149,16 +187,31 @@ export async function DELETE(req: NextRequest) {
     }
 
     const sql = "DELETE FROM reports WHERE id = $1";
-    const result = await queryDb(sql, [id]);
+    const [supaRes, daeroomRes] = await Promise.all([
+      isSupabaseConfigured()
+        ? supabaseDb.deleteReport(id)
+        : Promise.resolve({ success: false, error: "Supabase not configured" }),
+      queryDb(sql, [id]),
+    ]);
 
-    if (!result.success) {
+    if (!supaRes.success && !daeroomRes.success) {
       return NextResponse.json(
-        { success: false, error: result.error },
+        {
+          success: false,
+          error: supaRes.error || daeroomRes.error || "Gagal menghapus laporan.",
+        },
         { status: 500 }
       );
     }
 
-    return NextResponse.json({ success: true, id });
+    return NextResponse.json({
+      success: true,
+      id,
+      synced: {
+        supabase: supaRes.success,
+        daeroom: daeroomRes.success,
+      },
+    });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json(

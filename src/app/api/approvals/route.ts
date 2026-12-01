@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { queryDb } from "@/lib/daeroom";
+import { isSupabaseConfigured, supabaseDb } from "@/lib/supabase";
 import { MonthApproval } from "@/types/report";
 
 interface DbApprovalRow {
@@ -17,6 +18,33 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const month = searchParams.get("month");
 
+    // 1. Primary fast read: Supabase
+    if (isSupabaseConfigured()) {
+      const supaRes = await supabaseDb.getApprovals(month);
+      if (supaRes.success) {
+        if (month && supaRes.approval) {
+          return NextResponse.json({
+            success: true,
+            source: "supabase",
+            month,
+            approval: supaRes.approval,
+          });
+        }
+        if (!month && supaRes.months) {
+          return NextResponse.json({
+            success: true,
+            source: "supabase",
+            months: supaRes.months,
+          });
+        }
+      }
+      console.warn(
+        "[approvals GET] Supabase failed, falling back to Daeroom:",
+        supaRes.error
+      );
+    }
+
+    // 2. Fallback read: Daeroom Cloud PostgreSQL
     if (month) {
       const sql =
         "SELECT month_key, pj_name, pw_name, dk_name, pj_img, pw_img, dk_img FROM month_approvals WHERE month_key = $1";
@@ -39,7 +67,12 @@ export async function GET(req: NextRequest) {
         dkImg: row?.dk_img || "",
       };
 
-      return NextResponse.json({ success: true, month, approval });
+      return NextResponse.json({
+        success: true,
+        source: "daeroom",
+        month,
+        approval,
+      });
     }
 
     // Return all months approvals
@@ -66,7 +99,11 @@ export async function GET(req: NextRequest) {
       };
     }
 
-    return NextResponse.json({ success: true, months });
+    return NextResponse.json({
+      success: true,
+      source: "daeroom",
+      months,
+    });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json(
@@ -114,16 +151,32 @@ export async function POST(req: NextRequest) {
       approval.dkImg || "",
     ];
 
-    const result = await queryDb(sql, params);
+    const [supaRes, daeroomRes] = await Promise.all([
+      isSupabaseConfigured()
+        ? supabaseDb.upsertApproval(monthKey, approval)
+        : Promise.resolve({ success: false, error: "Supabase not configured" }),
+      queryDb(sql, params),
+    ]);
 
-    if (!result.success) {
+    if (!supaRes.success && !daeroomRes.success) {
       return NextResponse.json(
-        { success: false, error: result.error },
+        {
+          success: false,
+          error:
+            supaRes.error || daeroomRes.error || "Gagal menyimpan pengesahan.",
+        },
         { status: 500 }
       );
     }
 
-    return NextResponse.json({ success: true, monthKey });
+    return NextResponse.json({
+      success: true,
+      monthKey,
+      synced: {
+        supabase: supaRes.success,
+        daeroom: daeroomRes.success,
+      },
+    });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json(

@@ -64,11 +64,20 @@ export default function HomePage() {
       const currentMonth = new Date().toISOString().slice(0, 7);
       setSelectedMonth(currentMonth);
 
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 8000);
+
       try {
         setSyncStatus("syncing");
         const [repRes, apprvRes] = await Promise.all([
-          fetch("/api/reports", { cache: "no-store" }),
-          fetch("/api/approvals", { cache: "no-store" }),
+          fetch("/api/reports", {
+            cache: "no-store",
+            signal: controller.signal,
+          }),
+          fetch("/api/approvals", {
+            cache: "no-store",
+            signal: controller.signal,
+          }),
         ]);
 
         const repJson = await repRes.json();
@@ -103,19 +112,20 @@ export default function HomePage() {
         } catch {
           setData(getInitialSeedData());
         }
+      } finally {
+        window.clearTimeout(timeoutId);
+        applyHashRoute();
+        setHydrated(true);
       }
-
-      applyHashRoute();
-      setHydrated(true);
     };
 
-    const rafId = window.requestAnimationFrame(() => {
-      loadData();
-    });
+    const timerId = window.setTimeout(() => {
+      void loadData();
+    }, 0);
 
     window.addEventListener("hashchange", applyHashRoute);
     return () => {
-      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
       window.removeEventListener("hashchange", applyHashRoute);
     };
   }, []);
@@ -326,7 +336,7 @@ export default function HomePage() {
   if (!hydrated) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[var(--bg-canvas)] text-sm text-[var(--text-muted)]">
-        Menghubungkan ke Daeroom Cloud...
+        Memuat data VektorOps...
       </div>
     );
   }
@@ -385,7 +395,7 @@ export default function HomePage() {
               {syncStatus === "connected" && (
                 <div className="hidden items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-400 lg:flex">
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                  <span>Daeroom Cloud (Live PostgreSQL)</span>
+                  <span>Cloud Sync (Supabase + Daeroom)</span>
                 </div>
               )}
               {syncStatus === "syncing" && (
